@@ -1,6 +1,6 @@
 // Three-piece Classic solver. BinaryConfig row masks use the leftmost cell as the high bit.
 // Placements clear all completed rows and columns simultaneously, just like BlocksProducerTouch.
-// The returned moves are a witness, not a suggestion that every order/placement will work.
+// solve() returns a feasibility witness; plan() scores full tray sequences.
 (function () {
     function boardRows(board) {
         if (!Array.isArray(board) || board.length !== 8) return null;
@@ -35,6 +35,196 @@
         return next;
     }
 
+    function apply(rows, p) {
+        for (var r = 0; r < p.bits.length; r++) if (rows[p.row + r] & p.bits[r]) return null;
+        var next = rows.slice(), cols = 255, cleared = 0;
+        for (r = 0; r < p.bits.length; r++) next[p.row + r] |= p.bits[r];
+        for (r = 0; r < 8; r++) {
+            if (next[r] === 255) cleared++;
+            cols &= next[r];
+        }
+        for (r = 0; r < 8; r++) {
+            if (next[r] === 255) next[r] = 0;
+            else next[r] &= ~cols;
+        }
+        for (var c = 0; c < 8; c++) if (cols & (1 << c)) cleared++;
+        return { rows: next, cleared: cleared };
+    }
+
+    function boardFeatures(rows) {
+        var empty = 0, holes = 0, largest = 0, visited = [];
+        for (var r = 0; r < 8; r++) {
+            visited[r] = [];
+            for (var c = 0; c < 8; c++) {
+                if (!(rows[r] & (1 << c))) {
+                    empty++;
+                    if (r > 0 && r < 7 && c > 0 && c < 7 &&
+                            (rows[r - 1] & (1 << c)) && (rows[r + 1] & (1 << c)) &&
+                            (rows[r] & (1 << (c - 1))) && (rows[r] & (1 << (c + 1)))) holes++;
+                }
+            }
+        }
+        for (r = 0; r < 8; r++) for (c = 0; c < 8; c++) {
+            if ((rows[r] & (1 << c)) || visited[r][c]) continue;
+            var size = 0, stack = [[r, c]];
+            visited[r][c] = true;
+            while (stack.length) {
+                var cell = stack.pop(), cr = cell[0], cc = cell[1];
+                size++;
+                var neighbors = [[cr - 1, cc], [cr + 1, cc], [cr, cc - 1], [cr, cc + 1]];
+                for (var n = 0; n < neighbors.length; n++) {
+                    var nr = neighbors[n][0], nc = neighbors[n][1];
+                    if (nr < 0 || nr >= 8 || nc < 0 || nc >= 8 || visited[nr][nc] || (rows[nr] & (1 << nc))) continue;
+                    visited[nr][nc] = true;
+                    stack.push([nr, nc]);
+                }
+            }
+            if (size > largest) largest = size;
+        }
+        var nearLines = 0, roughness = 0;
+        for (r = 0; r < 8; r++) {
+            var rowCount = popcount(rows[r]);
+            if (rowCount >= 5 && rowCount < 8) nearLines += (rowCount - 4) / 4;
+            if (r < 7) roughness += Math.abs(rowCount - popcount(rows[r + 1])) / 8;
+            var colCount = 0;
+            for (var rr = 0; rr < 8; rr++) if (rows[rr] & (1 << r)) colCount++;
+            if (colCount >= 5 && colCount < 8) nearLines += (colCount - 4) / 4;
+        }
+        return [
+            empty / 64,
+            largest / 64,
+            holes / 16,
+            nearLines / 16,
+            1 - roughness / 7,
+        ];
+    }
+
+    function popcount(value) {
+        value = value - ((value >>> 1) & 0x55);
+        value = (value & 0x33) + ((value >>> 2) & 0x33);
+        return (value + (value >>> 4)) & 0x0f;
+    }
+
+    function pieceMobility(rows, placementsById) {
+        var count = 0, total = 0;
+        Object.keys(placementsById).forEach(function (id) {
+            var options = placementsById[id], fits = 0;
+            for (var i = 0; i < options.length; i++) {
+                var p = options[i], valid = true;
+                for (var r = 0; r < p.bits.length; r++) {
+                    if (rows[p.row + r] & p.bits[r]) { valid = false; break; }
+                }
+                if (valid) fits++;
+            }
+            total += Math.min(fits, 8) / 8;
+            count++;
+        });
+        return count ? total / count : 0;
+    }
+
+    function plan(rows, tray, shapes, weights, frequencies, beamWidth) {
+        weights = weights || [70, 55, -80, 18, 14];
+        beamWidth = Math.max(8, Math.min(64, Number(beamWidth) || 32));
+        var placementsById = Object.create(null);
+        function options(id) {
+            if (!placementsById[id]) placementsById[id] = placements(shapes[id]);
+            return placementsById[id];
+        }
+        tray.forEach(options);
+        var mobilityIds = [];
+        if (frequencies && frequencies.length) {
+            frequencies.forEach(function (entry) {
+                if (entry && entry.id > 0 && entry.count > 0 && shapes[entry.id] && mobilityIds.indexOf(entry.id) < 0) {
+                    mobilityIds.push(entry.id);
+                    options(entry.id);
+                }
+            });
+        }
+        if (!mobilityIds.length) {
+            Object.keys(shapes).forEach(function (id) {
+                if (+id >= 1 && +id <= 51) {
+                    mobilityIds.push(+id);
+                    options(+id);
+                }
+            });
+        }
+        function evaluate(board, cleared, remaining, terminal) {
+            var features = boardFeatures(board), value = cleared * 32;
+            for (var i = 0; i < features.length; i++) value += features[i] * (Number(weights[i]) || 0);
+            if (terminal && mobilityIds.length) {
+                var mobility = pieceMobility(board, placementsById);
+                if (frequencies && frequencies.length) {
+                    var weighted = 0, total = 0;
+                    frequencies.forEach(function (entry) {
+                        if (!entry || !placementsById[entry.id] || !(entry.count > 0)) return;
+                        var fit = 0, opts = placementsById[entry.id];
+                        for (var j = 0; j < opts.length; j++) {
+                            var p = opts[j], valid = true;
+                            for (var r = 0; r < p.bits.length; r++) if (board[p.row + r] & p.bits[r]) { valid = false; break; }
+                            if (valid) fit++;
+                        }
+                        weighted += Math.min(fit, 8) / 8 * entry.count;
+                        total += entry.count;
+                    });
+                    if (total) mobility = weighted / total;
+                }
+                value += mobility * 28;
+            } else if (remaining.length) {
+                value += pieceMobility(board, remaining.reduce(function (map, slot) {
+                    map[tray[slot]] = placementsById[tray[slot]];
+                    return map;
+                }, Object.create(null))) * 12;
+            }
+            return { value: value, features: features };
+        }
+
+        var beam = [{ rows: rows, remaining: [0, 1, 2], moves: [], cleared: 0 }];
+        var best = null;
+        for (var depth = 0; depth < 3; depth++) {
+            var nextBeam = [], seen = Object.create(null);
+            beam.forEach(function (node) {
+                var seenIds = Object.create(null);
+                node.remaining.forEach(function (slot) {
+                    var id = tray[slot];
+                    if (seenIds[id]) return;
+                    seenIds[id] = true;
+                    var opts = options(id), remaining = node.remaining.filter(function (other) { return other !== slot; });
+                    for (var i = 0; i < opts.length; i++) {
+                        var applied = apply(node.rows, opts[i]);
+                        if (!applied) continue;
+                        var child = {
+                            rows: applied.rows,
+                            remaining: remaining,
+                            moves: node.moves.concat([{ slot: slot, row: opts[i].row, col: opts[i].col }]),
+                            cleared: node.cleared + applied.cleared,
+                        };
+                        var result = evaluate(child.rows, child.cleared, remaining, remaining.length === 0);
+                        child.value = result.value;
+                        child.features = result.features;
+                        var key = child.rows.join(',') + '|' + remaining.map(function (s) { return tray[s]; }).sort().join(',');
+                        if (seen[key]) {
+                            if (seen[key].value < child.value) seen[key] = child;
+                        } else seen[key] = child;
+                    }
+                });
+            });
+            nextBeam = Object.keys(seen).map(function (key) { return seen[key]; });
+            nextBeam.sort(function (a, b) { return b.value - a.value; });
+            if (!nextBeam.length) break;
+            beam = nextBeam.slice(0, beamWidth);
+            if (!best || beam[0].moves.length > best.moves.length ||
+                    (beam[0].moves.length === best.moves.length && beam[0].value > best.value)) best = beam[0];
+            if (beam[0].remaining.length === 0) best = beam[0];
+        }
+        return best && {
+            moves: best.moves,
+            value: best.value,
+            features: best.features,
+            cleared: best.cleared,
+            depth: best.moves.length,
+        };
+    }
+
     function search(rows, tray, shapes) {
         var options = tray.map(function (id) { return placements(shapes[id]); });
         var failed = Object.create(null);
@@ -67,6 +257,16 @@
     }
 
     bb.traySolver = {
+        features: function (board) {
+            var rows = boardRows(board);
+            return rows ? boardFeatures(rows) : null;
+        },
+        plan: function (board, tray, shapes, weights, frequencies, beamWidth) {
+            var rows = boardRows(board);
+            return rows && Array.isArray(tray) && tray.length === 3 && tray.every(function (id) {
+                return typeof id === 'number' && id > 0 && id % 1 === 0 && shapes[id];
+            }) ? plan(rows, tray, shapes, weights, frequencies, beamWidth) : null;
+        },
         solve: function (board, tray, shapes) {
             var rows = boardRows(board);
             return rows && full(tray) ? search(rows, tray, shapes) : null;

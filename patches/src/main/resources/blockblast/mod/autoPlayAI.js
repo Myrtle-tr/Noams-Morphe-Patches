@@ -23,7 +23,7 @@ function setBoard(board) {
 bb.feature('autoPlayAI', {
     title: 'Auto-Play AI & Cheats',
     settings: [
-        { key: 'enabled', type: 'toggle', label: 'Oto-Oynayan AI', def: false, note: 'En iyi hamleleri hesaplayip otomatik oynar' },
+        { key: 'enabled', type: 'toggle', label: 'Oto-Oynayan AI', def: false, note: 'Uc tasi birlikte planlar; hamleleri ve tas dagilimini cihazda ogrenir' },
         { key: 'delay', type: 'number', label: 'AI Hamle Hizi (ms)', def: 350, min: 100, max: 2000, step: 50, note: 'Hamleler arasi bekleme suresi' },
         { key: 'godMode', type: 'toggle', label: 'Olumsuzluk (Oto Temizle)', def: false, note: 'Tahtada yer kalmayinca otomatik temizler' },
         { key: 'keepCombo', type: 'toggle', label: 'Kombo Koruma', def: false, note: 'Kombo sayacinin sifirlanmasini engeller' },
@@ -48,6 +48,10 @@ bb.feature('autoPlayAI', {
     ],
     start: function () {
         var busy = false;
+        var cachedKey = '', cachedMove = null, pendingLearning = null;
+        var modelKey = 'autoPlayAILearningV1';
+        var baseWeights = [70, 55, -80, 18, 14];
+        var model = { adjustments: [0, 0, 0, 0, 0], games: 0, samples: 0, pieces: Array(52).fill(0) };
         var sh = function () {
             var config = bb.module('BinaryConfig');
             return config && config.BlockShapeMap;
@@ -61,55 +65,74 @@ bb.feature('autoPlayAI', {
                     if (s.shape[r] & (1 << (s.width - 1 - c))) out.push([r, c]);
             return out;
         }
-        function canPlace(b, cells, row, col) {
-            return cells.every(function (p) {
-                var r = row + p[0], c = col + p[1];
-                return r >= 0 && r < 8 && c >= 0 && c < 8 && isFree(b[r][c]);
-            });
+        function parseModel(value) {
+            if (typeof value === 'string') {
+                try { value = JSON.parse(value); } catch (e) { return; }
+            }
+            if (!value || !Array.isArray(value.adjustments) || value.adjustments.length !== 5 ||
+                    !Array.isArray(value.pieces) || value.pieces.length !== 52) return;
+            model = {
+                adjustments: value.adjustments.map(function (n) { return Math.max(-25, Math.min(25, Number(n) || 0)); }),
+                games: Math.max(0, Number(value.games) || 0),
+                samples: Math.max(0, Number(value.samples) || 0),
+                pieces: value.pieces.map(function (n) { return Math.max(0, Math.min(100000, Math.floor(Number(n) || 0))); }),
+            };
         }
-        function evalMove(b, cells, row, col) {
-            var next = b.map(function (r) { return r.slice(); });
-            cells.forEach(function (p) { next[row + p[0]][col + p[1]] = 1; });
-            var cleared = 0, rows = [], cols = [];
-            for (var r = 0; r < 8; r++) if (next[r].every(function (v) { return !isFree(v); })) { rows.push(r); cleared++; }
-            for (var c = 0; c < 8; c++) {
-                var ok = true;
-                for (var r = 0; r < 8; r++) if (isFree(next[r][c])) { ok = false; break; }
-                if (ok) { cols.push(c); cleared++; }
+        function saveModel(storage) {
+            try { storage.setItem(modelKey, model); }
+            catch (e) { bb.log('autoPlayAI learning save failed:', e); }
+        }
+        function valueOf(features) {
+            if (!features) return 0;
+            return features.reduce(function (sum, feature, i) {
+                return sum + feature * (baseWeights[i] + model.adjustments[i]);
+            }, 0);
+        }
+        function learn(features, reward, nextFeatures, terminal, storage) {
+            if (!features) return;
+            var delta = Math.max(-100, Math.min(100, reward + (terminal ? 0 : 0.75 * valueOf(nextFeatures)) - valueOf(features)));
+            for (var i = 0; i < model.adjustments.length; i++) {
+                model.adjustments[i] = Math.max(-25, Math.min(25, model.adjustments[i] + 0.015 * delta * features[i]));
             }
-            rows.forEach(function (r) { next[r] = [-1, -1, -1, -1, -1, -1, -1, -1]; });
-            cols.forEach(function (c) { for (var r = 0; r < 8; r++) next[r][c] = -1; });
-            var empty = 0, holes = 0, trans = 0;
-            for (var r = 0; r < 8; r++) {
-                for (var c = 0; c < 8; c++) {
-                    var f = !isFree(next[r][c]);
-                    if (!f) {
-                        empty++;
-                        if ((r === 0 || !isFree(next[r - 1][c])) && (r === 7 || !isFree(next[r + 1][c])) &&
-                            (c === 0 || !isFree(next[r][c - 1])) && (c === 7 || !isFree(next[r][c + 1]))) holes++;
-                    }
-                    if (c < 7 && f !== !isFree(next[r][c + 1])) trans++;
-                    if (r < 7 && f !== !isFree(next[r + 1][c])) trans++;
-                }
+            saveModel(storage);
+        }
+        function frequencyTable() {
+            var result = [];
+            for (var id = 1; id <= 51; id++) result.push({ id: id, count: model.pieces[id] + 2 });
+            return result;
+        }
+        function recordTray(value, storage) {
+            if (!Array.isArray(value) || value.length !== 3 || !value.every(function (id) {
+                return Number.isInteger(id) && id > 0 && id <= 51;
+            })) {
+                recordTray.lastSignature = '';
+                cachedKey = '';
+                return;
             }
-            return (cleared * 220) + (empty * 14) - (holes * 40) - (trans * 6) + (empty === 64 ? 5000 : 0);
+            var signature = value.join(',');
+            if (signature === recordTray.lastSignature) return;
+            recordTray.lastSignature = signature;
+            value.forEach(function (id) { model.pieces[id] = Math.min(100000, model.pieces[id] + 1); });
+            model.samples++;
+            saveModel(storage);
+            cachedKey = '';
         }
         function findBest(b, tray) {
             var shapes = sh();
-            if (!shapes) return null;
-            var seq = bb.traySolver && bb.traySolver.solve(b, tray, shapes);
-            if (seq && seq.length) return { idx: seq[0].slot, row: seq[0].row, col: seq[0].col };
-            var best = null, max = -Infinity;
-            for (var i = 0; i < 3; i++) {
-                if (!tray[i] || tray[i] <= 0) continue;
-                var cells = getCells(tray[i]);
-                for (var r = 0; r < 8; r++) for (var c = 0; c < 8; c++) {
-                    if (!canPlace(b, cells, r, c)) continue;
-                    var sc = evalMove(b, cells, r, c);
-                    if (sc > max) { max = sc; best = { idx: i, row: r, col: c }; }
-                }
-            }
-            return best;
+            if (!shapes || !bb.traySolver || !bb.traySolver.plan) return null;
+            var key = b.map(function (row) { return row.join(','); }).join(';') + '|' + tray.join(',') + '|' +
+                model.adjustments.join(',') + '|' + model.samples;
+            if (key === cachedKey) return cachedMove;
+            var weights = baseWeights.map(function (weight, i) { return weight + model.adjustments[i]; });
+            var result = bb.traySolver.plan(b, tray, shapes, weights, frequencyTable(), 32);
+            cachedKey = key;
+            cachedMove = result && result.moves.length ? {
+                idx: result.moves[0].slot,
+                row: result.moves[0].row,
+                col: result.moves[0].col,
+                depth: result.depth,
+            } : null;
+            return cachedMove;
         }
         function play(m) {
             var s = st(), tc = touch();
@@ -162,10 +185,27 @@ bb.feature('autoPlayAI', {
         }
         bb.on('Storage', function (ex) {
             var s = ex.storage, orig = s.setItem.bind(s);
+            parseModel(s.getItem(modelKey, null));
             s.setItem = function (k, v) {
+                if (k === 'classProducerBlocks') recordTray(v, s);
                 if (k === 'classScore') {
-                    var m = Number(bb.get('autoPlayAI', 'scoreMult')) || 1, prev = Number(s.getItem('classScore', 0)) || 0;
-                    if (m > 1 && Number(v) > prev) v = prev + Math.round((Number(v) - prev) * m);
+                    var rawScore = Number(v), prev = Number(s.getItem('classScore', 0)) || 0;
+                    if (pendingLearning && rawScore >= pendingLearning.score) {
+                        var nextFeatures = bb.traySolver && bb.traySolver.features(s.getItem('classFaceBlocks', null));
+                        learn(pendingLearning.features, (rawScore - pendingLearning.score) / 5, nextFeatures, false, s);
+                        pendingLearning = null;
+                    }
+                    var m = Number(bb.get('autoPlayAI', 'scoreMult')) || 1;
+                    if (m > 1 && rawScore > prev) v = prev + Math.round((rawScore - prev) * m);
+                }
+                if (k === 'classLastScore') {
+                    if (pendingLearning) {
+                        var finalScore = Number(v) || 0;
+                        learn(pendingLearning.features, (finalScore - pendingLearning.score) / 5, null, true, s);
+                        pendingLearning = null;
+                    }
+                    model.games++;
+                    saveModel(s);
                 }
                 if (k === 'classComboCount' && bb.get('autoPlayAI', 'keepCombo')) {
                     var old = Number(s.getItem('classComboCount', 0)) || 0;
@@ -176,8 +216,9 @@ bb.feature('autoPlayAI', {
         });
         setInterval(function () {
             if (busy || !st() || !bb.isClassic()) return;
+            if (!bb.get('autoPlayAI', 'enabled') && !bb.get('autoPlayAI', 'godMode')) return;
             var b = st().getItem('classFaceBlocks', null), tray = st().getItem('classProducerBlocks', [-1, -1, -1]);
-            if (!b || !Array.isArray(tray) || tray.length !== 3 || !tray.some(function (id) { return id > 0; })) return;
+            if (!b || !Array.isArray(tray) || tray.length !== 3 || !tray.every(function (id) { return id > 0; })) return;
             var move = findBest(b, tray);
             if (!move) {
                 if (bb.get('autoPlayAI', 'godMode')) {
@@ -193,8 +234,13 @@ bb.feature('autoPlayAI', {
             busy = true;
             setTimeout(function () {
                 try {
+                    pendingLearning = {
+                        features: bb.traySolver && bb.traySolver.features(b),
+                        score: Number(st().getItem('classScore', 0)) || 0,
+                    };
                     play(move);
                 } catch (e) {
+                    pendingLearning = null;
                     bb.log('autoPlayAI move failed:', e, e && e.stack);
                 }
                 busy = false;
