@@ -29,7 +29,15 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew build generatePatchesList
+        run: |
+          set -eu
+          ./gradlew buildAndroid generatePatchesList
+          artifact_version="$(sed -n 's/^version = *//p' gradle.properties | head -n 1)"
+          bundle="patches/build/libs/patches-${artifact_version}.mpp"
+          if ! unzip -Z1 "$bundle" | grep -Eq '(^|/)classes[0-9]*\.dex$'; then
+            echo "Android patch bundle is missing classes.dex: $bundle" >&2
+            exit 1
+          fi
 
       - name: Verify Auto-play AI is in the generated catalog
         run: jq -e '.patches[] | select(.name == "Auto-play AI")' patches-list.json > /dev/null
