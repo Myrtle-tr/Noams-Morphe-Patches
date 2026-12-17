@@ -49,13 +49,12 @@ jobs:
             --arg repository "$GITHUB_REPOSITORY" \
             --arg tag "$release_tag" \
             --arg artifact_version "$artifact_version" \
-            --arg version "$release_version" \
             '{
               created_at: $created_at,
               description: "My Morphe patches for the apps I use.",
               download_url: ("https://github.com/" + $repository + "/releases/download/" + $tag + "/patches-" + $artifact_version + ".mpp"),
               signature_download_url: "",
-              version: $version
+              version: $artifact_version
             }' > patches-bundle.json
 
       - name: Create Release
