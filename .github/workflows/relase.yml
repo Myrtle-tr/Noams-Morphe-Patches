@@ -68,3 +68,18 @@ jobs:
             patches/build/libs/*.jar
             patches-bundle.json
             patches-list.json
+
+      - name: Publish bundle index to main
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add patches-bundle.json
+          if git diff --cached --quiet; then
+            echo "Bundle index is already current."
+            exit 0
+          fi
+          git commit -m "Update bundle index for v1.0.${GITHUB_RUN_NUMBER} [skip ci]"
+          git push origin HEAD:main
