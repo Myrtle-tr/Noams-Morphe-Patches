@@ -25,11 +25,38 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Build patches
+      - name: Build patches and update patch catalog
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew build
+        run: ./gradlew build generatePatchesList
+
+      - name: Verify Auto-play AI is in the generated catalog
+        run: jq -e '.patches[] | select(.name == "Auto-play AI")' patches-list.json > /dev/null
+
+      - name: Update bundle metadata
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -eu
+          artifact_version="$(sed -n 's/^version = *//p' gradle.properties | head -n 1)"
+          release_version="1.0.${GITHUB_RUN_NUMBER}"
+          release_tag="v${release_version}"
+          created_at="$(date -u +'%Y-%m-%dT%H:%M:%S')"
+          jq -n \
+            --arg created_at "$created_at" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg tag "$release_tag" \
+            --arg artifact_version "$artifact_version" \
+            --arg version "$release_version" \
+            '{
+              created_at: $created_at,
+              description: "My Morphe patches for the apps I use.",
+              download_url: ("https://github.com/" + $repository + "/releases/download/" + $tag + "/patches-" + $artifact_version + ".mpp"),
+              signature_download_url: "",
+              version: $version
+            }' > patches-bundle.json
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

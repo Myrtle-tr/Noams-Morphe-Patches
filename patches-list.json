@@ -194,6 +194,35 @@
       "options": []
     },
     {
+      "name": "Auto-play AI",
+      "description": "Adds the Auto-Play AI controls to the in-game Mod menu.",
+      "default": false,
+      "category": null,
+      "dependencies": [
+        "RawResourcePatch"
+      ],
+      "compatiblePackages": [
+        {
+          "packageName": "com.block.juggle",
+          "name": "Block Blast",
+          "description": null,
+          "apkFileType": "APKM",
+          "appIconColor": "#3C5CB6",
+          "signatures": null,
+          "targets": [
+            {
+              "version": "11.0.8",
+              "versionCodes": null,
+              "isExperimental": false,
+              "minSdk": null,
+              "description": null
+            }
+          ]
+        }
+      ],
+      "options": []
+    },
+    {
       "name": "Block Google IPC",
       "description": "Routes every service bind/start, broadcast, activity launch, content-provider access and system-service lookup through a filter that drops anything addressed to Google apps, Google content providers or Google web hosts (GMS, Google app, Android System Intelligence, Google TTS, Play Store, Chrome). Also hands framework classes that bind internally (TextToSpeech) a filtering Context, forces the no-op text classifier and hides the system translation service.",
       "default": true,
