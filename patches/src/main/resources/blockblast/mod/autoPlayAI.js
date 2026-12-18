@@ -236,7 +236,9 @@ bb.feature('autoPlayAI', {
             if (busy || Date.now() < retryAfter) return;
             if (!bb.get('autoPlayAI', 'enabled') && !bb.get('autoPlayAI', 'godMode')) return;
             var b = st().getItem('classFaceBlocks', null), tray = st().getItem('classProducerBlocks', [-1, -1, -1]);
-            if (!b || !Array.isArray(tray) || tray.length !== 3 || !tray.every(function (id) { return id > 0; })) return;
+            if (!b || !Array.isArray(tray) || tray.length !== 3 ||
+                    !tray.some(function (id) { return id > 0; }) ||
+                    !tray.every(function (id) { return id <= 0 || (Number.isInteger(id) && sh() && sh()[id]); })) return;
             var move = findBest(b, tray);
             if (!move) {
                 if (bb.get('autoPlayAI', 'godMode')) {

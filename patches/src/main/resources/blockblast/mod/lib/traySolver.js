@@ -130,7 +130,15 @@
             if (!placementsById[id]) placementsById[id] = placements(shapes[id]);
             return placementsById[id];
         }
-        tray.forEach(options);
+        var initialSlots = [];
+        tray.forEach(function (id, slot) {
+            if (id > 0) {
+                if (typeof id !== 'number' || id % 1 !== 0 || !shapes[id]) return;
+                initialSlots.push(slot);
+                options(id);
+            }
+        });
+        if (!initialSlots.length) return null;
         var mobilityIds = [];
         if (frequencies && frequencies.length) {
             frequencies.forEach(function (entry) {
@@ -178,7 +186,7 @@
             return { value: value, features: features };
         }
 
-        var beam = [{ rows: rows, remaining: [0, 1, 2], moves: [], cleared: 0 }];
+        var beam = [{ rows: rows, remaining: initialSlots, moves: [], cleared: 0 }];
         var best = null;
         for (var depth = 0; depth < 3; depth++) {
             var nextBeam = [], seen = Object.create(null);
@@ -264,7 +272,7 @@
         plan: function (board, tray, shapes, weights, frequencies, beamWidth) {
             var rows = boardRows(board);
             return rows && Array.isArray(tray) && tray.length === 3 && tray.every(function (id) {
-                return typeof id === 'number' && id > 0 && id % 1 === 0 && shapes[id];
+                return typeof id === 'number' && (id <= 0 || (id % 1 === 0 && shapes[id]));
             }) ? plan(rows, tray, shapes, weights, frequencies, beamWidth) : null;
         },
         solve: function (board, tray, shapes) {
