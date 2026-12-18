@@ -47,7 +47,7 @@ bb.feature('autoPlayAI', {
         }}
     ],
     start: function () {
-        var busy = false;
+        var busy = false, awaitingState = false, beforeMoveKey = '', responseDeadline = 0, retryAfter = 0;
         var cachedKey = '', cachedMove = null, pendingLearning = null;
         var modelKey = 'autoPlayAILearningV1';
         var baseWeights = [70, 55, -80, 18, 14];
@@ -101,6 +101,9 @@ bb.feature('autoPlayAI', {
             for (var id = 1; id <= 51; id++) result.push({ id: id, count: model.pieces[id] + 2 });
             return result;
         }
+        function stateKey(board, tray) {
+            return board.map(function (row) { return row.join(','); }).join(';') + '|' + tray.join(',');
+        }
         function recordTray(value, storage) {
             if (!Array.isArray(value) || value.length !== 3 || !value.every(function (id) {
                 return Number.isInteger(id) && id > 0 && id <= 51;
@@ -120,8 +123,7 @@ bb.feature('autoPlayAI', {
         function findBest(b, tray) {
             var shapes = sh();
             if (!shapes || !bb.traySolver || !bb.traySolver.plan) return null;
-            var key = b.map(function (row) { return row.join(','); }).join(';') + '|' + tray.join(',') + '|' +
-                model.adjustments.join(',') + '|' + model.samples;
+            var key = stateKey(b, tray) + '|' + model.adjustments.join(',') + '|' + model.samples;
             if (key === cachedKey) return cachedMove;
             var weights = baseWeights.map(function (weight, i) { return weight + model.adjustments[i]; });
             var result = bb.traySolver.plan(b, tray, shapes, weights, frequencyTable(), 32);
@@ -215,7 +217,23 @@ bb.feature('autoPlayAI', {
             };
         });
         setInterval(function () {
-            if (busy || !st() || !bb.isClassic()) return;
+            if (!st() || !bb.isClassic()) return;
+            if (busy && awaitingState) {
+                var currentBoard = st().getItem('classFaceBlocks', null);
+                var currentTray = st().getItem('classProducerBlocks', [-1, -1, -1]);
+                if (currentBoard && Array.isArray(currentTray) && stateKey(currentBoard, currentTray) !== beforeMoveKey) {
+                    busy = false;
+                    awaitingState = false;
+                    cachedKey = '';
+                } else if (Date.now() >= responseDeadline) {
+                    busy = false;
+                    awaitingState = false;
+                    pendingLearning = null;
+                    retryAfter = Date.now() + 500;
+                    bb.log('autoPlayAI move timed out waiting for board/tray update');
+                }
+            }
+            if (busy || Date.now() < retryAfter) return;
             if (!bb.get('autoPlayAI', 'enabled') && !bb.get('autoPlayAI', 'godMode')) return;
             var b = st().getItem('classFaceBlocks', null), tray = st().getItem('classProducerBlocks', [-1, -1, -1]);
             if (!b || !Array.isArray(tray) || tray.length !== 3 || !tray.every(function (id) { return id > 0; })) return;
@@ -231,19 +249,31 @@ bb.feature('autoPlayAI', {
                 return;
             }
             if (!bb.get('autoPlayAI', 'enabled')) return;
+            var plannedKey = stateKey(b, tray);
             busy = true;
             setTimeout(function () {
                 try {
+                    var latestBoard = st().getItem('classFaceBlocks', null);
+                    var latestTray = st().getItem('classProducerBlocks', [-1, -1, -1]);
+                    if (!latestBoard || !Array.isArray(latestTray) || stateKey(latestBoard, latestTray) !== plannedKey) {
+                        busy = false;
+                        return;
+                    }
                     pendingLearning = {
                         features: bb.traySolver && bb.traySolver.features(b),
                         score: Number(st().getItem('classScore', 0)) || 0,
                     };
                     play(move);
+                    beforeMoveKey = plannedKey;
+                    awaitingState = true;
+                    responseDeadline = Date.now() + 4000;
                 } catch (e) {
                     pendingLearning = null;
+                    busy = false;
+                    awaitingState = false;
+                    retryAfter = Date.now() + 500;
                     bb.log('autoPlayAI move failed:', e, e && e.stack);
                 }
-                busy = false;
             }, Math.max(100, Number(bb.get('autoPlayAI', 'delay')) || 350));
         }, 120);
     }
